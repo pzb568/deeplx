@@ -27,6 +27,12 @@ import { createStandardResponse } from "./lib/types";
  */
 const app = new Hono<{ Bindings: Env }>();
 
+
+function isDeepLVersionNotice(data: unknown): boolean {
+  if (typeof data !== "string") return false;
+  return /older version of deepl|ältere version von deepl|旧版本的 deepl|古いバージョンの deepl|versión antigua de deepl|version précédente de deepl|versão mais antiga de deepl|oudere versie van deepl|versi lama deepl/i.test(data);
+}
+
 function isDebugModeEnabled(value?: string): boolean {
   if (!value) {
     return false;
@@ -144,7 +150,10 @@ async function handleTranslation(c: any, provider: "deepl" | "google") {
     );
     const cached = await getCachedTranslation(cacheKey, env);
 
-    if (cached) {
+    if (
+      cached &&
+      !(provider === "deepl" && isDeepLVersionNotice(cached.data))
+    ) {
       return c.json(
         createStandardResponse(
           200,
@@ -164,15 +173,30 @@ async function handleTranslation(c: any, provider: "deepl" | "google") {
     };
 
     let result;
+    let usedGoogleFallback = false;
 
     if (provider === "google") {
       result = await translateWithGoogle(validatedParams, { env, clientIP });
     } else {
-      result = await query(validatedParams, { env, clientIP });
+      try {
+        result = await query(validatedParams, { env, clientIP });
+      } catch {
+        usedGoogleFallback = true;
+      }
+
+      if (
+        usedGoogleFallback ||
+        !result ||
+        (result.code !== 200 && result.code !== 429) ||
+        isDeepLVersionNotice(result.data)
+      ) {
+        result = await translateWithGoogle(validatedParams, { env, clientIP });
+        usedGoogleFallback = true;
+      }
     }
 
-    // Cache successful translations
-    if (result.code === 200 && result.data) {
+    // Cache successful translations; never cache Google fallback as DeepL.
+    if (result.code === 200 && result.data && !usedGoogleFallback) {
       await setCachedTranslation(
         cacheKey,
         {
